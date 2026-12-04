@@ -89,7 +89,30 @@ def add_cors_headers(resp: Response) -> Response:
 @app.route("/health")
 def health():
     """Health check endpoint"""
-    return jsonify({"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()})
+        return jsonify({"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()})
+
+@app.route("/egress-test")
+def egress_test():
+    """TEMP TEST: can Vercel's servers fetch a Terabox share page and find the jsToken?"""
+    import re, urllib.request
+    surl = request.args.get("surl", "UzG0et2FgVPQanG0H_RwAw")
+    url = "https://www.terabox.app/wap/share/filelist?surl=" + surl
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0",
+        "Accept-Language": "en-US,en;q=0.9",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            html = r.read().decode("utf-8", "replace")
+        m = re.search(r'%28%22([0-9A-Fa-f]{64,})%22%29', html)
+        return jsonify({
+            "status": r.status,
+            "length": len(html),
+            "token_found": bool(m),
+            "token_prefix": m.group(1)[:12] if m else None,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 
