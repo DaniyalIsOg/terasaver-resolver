@@ -89,7 +89,7 @@ def add_cors_headers(resp: Response) -> Response:
 @app.route("/health")
 def health():
     """Health check endpoint"""
-        return jsonify({"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()})
+    return jsonify({"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()})
 
 @app.route("/egress-test")
 def egress_test():
