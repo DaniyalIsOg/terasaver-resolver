@@ -32,6 +32,9 @@ from .terabox_client import (
     fetch_download_link,
     fetch_direct_links,
     _normalize_api2_items,
+    resolve_share_direct,
+    fetch_share_page_html,
+    call_share_list_api,
 )
 from .rate_limiter import rate_limit
 from . import cache
@@ -52,6 +55,62 @@ def format_response_time(seconds: float) -> str:
         return f"{minutes}m"
     else:
         return f"{round(seconds, 3)}s"
+
+
+async def _handle_direct_mode(mode: str, params: dict, cookies: dict):
+    """Handle /api modes that the gateway resolves directly from Terabox
+    (no Cloudflare Worker proxy — its IPs are challenged by Terabox, while
+    Vercel's egress is not). Returns a Flask response.
+
+    Response shapes match what the worker proxy used to return:
+    - resolve: {"source": "live", "upstream": {...}}
+    - page: raw share-page HTML (text/html)
+    - api: raw /share/list JSON
+    """
+    if mode == PROXY_MODE_RESOLVE:
+        result = await resolve_share_direct(
+            params.get("surl", ""), params.get("pwd", ""), cookies
+        )
+        if "error" in result:
+            if result.get("requires_password"):
+                return jsonify(result), 400
+            status = 403 if "jsToken" in result.get("error", "") else 500
+            return jsonify(result), status
+        return jsonify(result)
+
+    if mode == PROXY_MODE_PAGE:
+        page = await fetch_share_page_html(params.get("surl", ""), cookies)
+        if "error" in page:
+            return jsonify({
+                "error": "Failed to extract jsToken across all candidate domains",
+                "code": "token_extraction_failed_all",
+                "details": {"reason": page["error"]},
+            }), 403
+        return Response(page["html"], status=200, content_type="text/html; charset=utf-8")
+
+    if mode == PROXY_MODE_API:
+        data = await call_share_list_api(
+            js_token=params.get("jsToken", ""),
+            shorturl=params.get("shorturl", ""),
+            dir_path=params.get("dir", "/"),
+            order=params.get("order", "asc"),
+            by=params.get("by", "name"),
+            page=params.get("page", "1"),
+            num=params.get("num", "100"),
+            root=params.get("root", ""),
+            password=params.get("pwd", ""),
+            dplogid=params.get("dplogid", ""),
+            cookies=cookies,
+        )
+        if isinstance(data, dict) and data.get("error") and data.get("errno") == -1 and "list" not in data:
+            return jsonify({
+                "error": data["error"],
+                "code": "upstream_error",
+                "details": data,
+            }), 502
+        return jsonify(data)
+
+    return jsonify({"error": "Invalid mode"}), 400
 
 
 def create_app() -> Flask:
@@ -225,6 +284,11 @@ async def api():
                 if k.lower() in ["x-admin-key", "authorization"]:
                     req_headers[k] = v
             
+            # Direct modes: the gateway resolves these from Terabox itself —
+            # no Cloudflare Worker proxy (its IPs are challenged by Terabox).
+            if mode in (PROXY_MODE_RESOLVE, PROXY_MODE_PAGE, PROXY_MODE_API):
+                return await _handle_direct_mode(mode, params, cookies)
+
             # Make proxy request
             result = await _proxy_request(PROXY_BASE_URL, params, cookies, req_headers=req_headers)
             
