@@ -277,6 +277,7 @@ async def _resolve_share_direct(
     password: str,
     cookies: Dict[str, str],
     deadline: float,
+    raw_surl: str = "",
 ) -> Dict[str, Any]:
     """Direct equivalent of the worker proxy's mode=resolve, using an
     already-open session (whose cookie jar carries the ndus cookie).
@@ -315,7 +316,7 @@ async def _resolve_share_direct(
         for f in items
     )
     if needs_dlink and cookies.get("ndus"):
-        info = await _call_shorturl_info_direct(session, token, surl, deadline)
+        info = await _call_shorturl_info_direct(session, token, raw_surl or surl, deadline)
         if info and info.get("errno") == 0 and info.get("sign") and info.get("timestamp"):
             uk = str(info.get("uk") or upstream.get("uk") or "")
             shareid = str(info.get("shareid") or upstream.get("share_id") or "")
@@ -363,7 +364,10 @@ async def fetch_download_link(
             logging.error("Could not extract surl from URL")
             return {"error": "Invalid URL format", "errno": -1}
 
-        # Remove leading "1" if present (TeraBox shortcode format)
+        # Remove leading "1" if present (TeraBox shortcode format).
+        # Keep the raw code: /api/shorturlinfo rejects the stripped code
+        # (errno 2) and only accepts the full code with its leading "1".
+        raw_surl = surl
         if surl.startswith("1"):
             surl = surl[1:]
 
@@ -382,7 +386,7 @@ async def fetch_download_link(
                     deadline = time.monotonic() + _DIRECT_DEADLINE_SECONDS
                     logging.info(f"Resolving share directly from Terabox (attempt={idx + 1}): surl={surl}")
 
-                    upstream = await _resolve_share_direct(session, surl, password, cookies_to_send, deadline)
+                    upstream = await _resolve_share_direct(session, surl, password, cookies_to_send, deadline, raw_surl)
 
                     # Resolve-level failure (token extraction / non-JSON list)
                     if "error" in upstream and "list" not in upstream:
@@ -487,6 +491,7 @@ async def resolve_share_direct(
     """
     if cookies is None:
         cookies = load_cookies()
+    raw_surl = surl
     if surl.startswith("1"):
         surl = surl[1:]
 
@@ -500,7 +505,7 @@ async def resolve_share_direct(
             connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
             async with aiohttp.ClientSession(connector=connector, cookies=cookies_to_send, headers=headers) as session:
                 deadline = time.monotonic() + _DIRECT_DEADLINE_SECONDS
-                upstream = await _resolve_share_direct(session, surl, password, cookies_to_send, deadline)
+                upstream = await _resolve_share_direct(session, surl, password, cookies_to_send, deadline, raw_surl)
 
                 if "error" in upstream and "list" not in upstream:
                     return upstream
