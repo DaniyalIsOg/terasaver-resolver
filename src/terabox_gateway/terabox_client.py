@@ -232,22 +232,42 @@ async def _call_share_download_direct(
     fid: str,
     sign: str,
     timestamp: str,
+    randsk: str = "",
+    dplogid: str = "",
     deadline: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Call /share/download directly for one file's dlink (dlink fill).
 
     Returns the raw JSON dict, or None if no download host answers.
     """
+    # Mirror the web UI call: fid_list as a JSON array string (not fid),
+    # randsk from shorturlinfo (param + cookie), dplogid from the list
+    # response, and the paging params the UI sends.
     params = dict(_APP_PARAMS)
     params.update({
         "jsToken": js_token,
         "shorturl": surl,
         "uk": uk,
         "shareid": shareid,
-        "fid": fid,
+        "fid_list": f"[{fid}]",
         "sign": sign,
         "timestamp": timestamp,
+        "page": "1",
+        "num": "50",
+        "order": "time",
+        "desc": "1",
+        "site": "0",
     })
+    if randsk:
+        params["randsk"] = randsk
+        try:
+            session.cookie_jar.update_cookies(
+                {"randsk": randsk}, "https://www.terabox.com"
+            )
+        except Exception:
+            pass
+    if dplogid:
+        params["dplogid"] = dplogid
     for base in _DIRECT_DOWNLOAD_URLS:
         if deadline is not None and _deadline_reached(deadline):
             break
@@ -259,7 +279,10 @@ async def _call_share_download_direct(
                 params=params,
                 timeout=_DIRECT_REQUEST_TIMEOUT,
                 max_retries=_DIRECT_MAX_RETRIES,
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    "Referer": f"https://www.terabox.com/sharing/link?surl={surl}",
+                },
             ) as response:
                 if response.status != 200:
                     continue
@@ -320,6 +343,8 @@ async def _resolve_share_direct(
         if info and info.get("errno") == 0 and info.get("sign") and info.get("timestamp"):
             uk = str(info.get("uk") or upstream.get("uk") or "")
             shareid = str(info.get("shareid") or upstream.get("share_id") or "")
+            randsk = str(info.get("randsk") or "")
+            dplogid = str(upstream.get("dplogid") or "")
             filled = 0
             for item in items:
                 if filled >= 3 or _deadline_reached(deadline):
@@ -327,8 +352,9 @@ async def _resolve_share_direct(
                 if not isinstance(item, dict) or item.get("isdir") == "1" or item.get("dlink"):
                     continue
                 dl = await _call_share_download_direct(
-                    session, token, surl, uk, shareid,
-                    str(item.get("fs_id") or ""), info["sign"], info["timestamp"], deadline,
+                    session, token, raw_surl or surl, uk, shareid,
+                    str(item.get("fs_id") or ""), info["sign"], info["timestamp"],
+                    randsk, dplogid, deadline,
                 )
                 if dl and dl.get("errno") == 0 and dl.get("dlink"):
                     item["dlink"] = dl["dlink"]
